@@ -234,9 +234,7 @@ def _do_trend(parts: list[str], schwab_auth: SchwabAuth):
         now = datetime.now()
         try:
             quotes: dict|None = get_quotes(symbol, schwab_auth)
-            if not quotes:
-                print("Error getting quote, will keep trying")
-            else:
+            if quotes:
                 reading: float = float(quotes[symbol]['quote']['lastPrice'])
                 if ref_price:
                     diff: float = ((reading - ref_price) / reading) * 10000
@@ -533,9 +531,7 @@ def enter_position(schwab_auth, symbol: str, numshares: int, low_target: float, 
     while not target_hit:
         now = datetime.now()
         quotes: dict|None = get_quotes(symbol, schwab_auth)
-        if not quotes:
-            print("Error getting quote, retrying...")
-        else:
+        if quotes:
             last: float = quotes[symbol]["quote"]["lastPrice"]
             target_hit = last < low_target or last > high_target
             print(
@@ -553,7 +549,7 @@ def enter_position(schwab_auth, symbol: str, numshares: int, low_target: float, 
                 print(
                     resp.text if resp.text else "OK" if resp.ok else f"Error placing order with instruction: {instruction}")
             print_count += 1
-        time.sleep(1)
+            time.sleep(1)
 
 def show_pos(symbols_str: str, schwab_auth: SchwabAuth):
     resp: requests.Response = get_account_positions(schwab_auth)
@@ -573,7 +569,6 @@ def show_pos(symbols_str: str, schwab_auth: SchwabAuth):
     if symbols_str:
         quotes = get_quotes(symbols_str, schwab_auth)
         if not quotes:
-            print("Error getting quotes")
             return
 
     total_gain_loss: float = 0.0
