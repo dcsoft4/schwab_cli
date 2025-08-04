@@ -80,21 +80,26 @@ def get_filled_order_info(order) -> (int, float):
 def find_working_orders(orders: list, target_symbol: str|None = None) -> list[WorkingOrder]:
     """ Return orders with WORKING status from `orders` """
     working_orders: list[WorkingOrder] = []
-    for order in orders:
+
+    def process_order(order) -> None:
+        """ Process a single order and add to working_orders if applicable """
         status: str = order["status"]
         if status == "WORKING" or status == "PENDING_ACTIVATION":  # TODO:  Handle all possible order states!!!!
             symbol: str = get_order_symbol(order)
             if not target_symbol or symbol == target_symbol:
-                order_id: str = order["orderId"]
-                orderType: str = order["orderType"]
-                price: float = order["stopPrice"] if orderType == 'STOP' else order.get("price", 0.0)
-                if order.get("orderStrategyType") == "OCO":        # TODO: process both parts of OCO order
-                    order = order["childOrderStrategies"][0]
-                legs = order["orderLegCollection"]
-                for leg in legs:
-                    instruction: str = leg["instruction"]   # e.g. "SELL"
-                    shares: float = leg["quantity"]
-                    working_orders.append(WorkingOrder(symbol, instruction, shares, price, orderType, order_id))
+                if order.get("orderStrategyType") == "OCO":
+                    child_orders = order["childOrderStrategies"]
+                    for child_order in child_orders:
+                        process_order(child_order)
+                else:
+                    order_id: str = order["orderId"]
+                    orderType: str = order["orderType"]
+                    price: float = order["stopPrice"] if orderType == 'STOP' else order.get("price", 0.0)
+                    legs = order["orderLegCollection"]
+                    for leg in legs:
+                        instruction: str = leg["instruction"]   # e.g. "SELL"
+                        shares: float = leg["quantity"]
+                        working_orders.append(WorkingOrder(symbol, instruction, shares, price, orderType, order_id))
         elif status == "FILLED":
             pass
             '''
@@ -104,21 +109,8 @@ def find_working_orders(orders: list, target_symbol: str|None = None) -> list[Wo
             date_formatted = date_local.strftime("%a %H:%M:%S")
             # print(f"{symbol}: {date_formatted}:  {status}:  {status_description if status_description else ''} [{order_id}]")
             '''
-    return working_orders
 
-
-def find_oco_orders(orders: list):
-    """ Return orders with WORKING status from `orders` """
-    assert False   # TODO:  OCO orders need to access childOrderStrategies for the order details of each part of the OCO
-    oco_orders: list[WorkingOrder] = []
     for order in orders:
-        strategy: str = order["orderStrategyType"]
-        if strategy == "OCO":
-            status: str = order["status"]
-            print(f"{status}")
-            symbol: str = get_order_symbol(order)
-            order_id: str = order["orderId"]
-            legs = order["orderLegCollection"]
-            for leg in legs:
-                instruction: str = leg["instruction"]   # e.g. "SELL"
-                shares: float = leg["quantity"]
+        process_order(order)
+
+    return working_orders

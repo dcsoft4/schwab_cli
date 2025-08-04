@@ -24,15 +24,15 @@ logger = logging.getLogger(__name__)
 
 class ResilientHttpClient:
     """HTTP client with retry logic, exponential backoff, and connection pooling"""
-    
+
     def __init__(self):
         self.session = None
         self._setup_session()
-    
+
     def _setup_session(self):
         """Set up requests session with retry strategy and connection pooling"""
         self.session = requests.Session()
-        
+
         # Define retry strategy
         retry_strategy = Retry(
             total=5,  # Total number of retries
@@ -42,7 +42,7 @@ class ResilientHttpClient:
             raise_on_redirect=False,
             raise_on_status=False
         )
-        
+
         # Create adapters with retry strategy
         adapter = HTTPAdapter(
             max_retries=retry_strategy,
@@ -50,54 +50,54 @@ class ResilientHttpClient:
             pool_maxsize=20,      # Maximum number of connections in each pool
             pool_block=False      # Don't block when pool is full
         )
-        
+
         # Mount adapters for both HTTP and HTTPS
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
-        
+
         # Set connection and read timeouts
         self.session.timeout = (10, 60)  # (connection_timeout, read_timeout)
-    
-    def request_with_retry(self, method: str, url: str, max_retries: int = 3, 
+
+    def request_with_retry(self, method: str, url: str, max_retries: int = 3,
                           backoff_factor: float = 1.0, **kwargs) -> requests.Response:
         """
         Make HTTP request with custom retry logic for connection errors
-        
+
         Args:
             method: HTTP method (GET, POST, etc.)
             url: Request URL
             max_retries: Maximum number of retry attempts
             backoff_factor: Factor for exponential backoff
             **kwargs: Additional arguments to pass to requests
-            
+
         Returns:
             requests.Response object
-            
+
         Raises:
             requests.exceptions.RequestException: If all retries are exhausted
         """
         last_exception = None
-        
+
         for attempt in range(max_retries + 1):
             try:
                 logger.debug(f"HTTP {method} attempt {attempt + 1}/{max_retries + 1}: {url}")
-                
+
                 # Set timeout if not provided
                 if 'timeout' not in kwargs:
                     kwargs['timeout'] = (10, 60)
-                
+
                 response = self.session.request(method, url, **kwargs)
-                
+
                 # Log successful request
                 logger.debug(f"HTTP {method} successful: {url} -> {response.status_code}")
                 return response
-                
-            except (requests.exceptions.ConnectionError, 
+
+            except (requests.exceptions.ConnectionError,
                    requests.exceptions.Timeout,
                    requests.exceptions.ChunkedEncodingError,
                    ConnectionResetError) as e:
                 last_exception = e
-                
+
                 if attempt < max_retries:
                     # Calculate delay with exponential backoff and jitter
                     delay = backoff_factor * (2 ** attempt) + (time.time() % 1)  # Add jitter
@@ -112,23 +112,23 @@ class ResilientHttpClient:
                 # For other request exceptions, don't retry
                 logger.error(f"HTTP {method} request exception: {e}")
                 raise e
-        
+
         # This should never be reached, but just in case
         if last_exception:
             raise last_exception
-    
+
     def get(self, url: str, **kwargs) -> requests.Response:
         """GET request with retry logic"""
         return self.request_with_retry('GET', url, **kwargs)
-    
+
     def post(self, url: str, **kwargs) -> requests.Response:
         """POST request with retry logic"""
         return self.request_with_retry('POST', url, **kwargs)
-    
+
     def delete(self, url: str, **kwargs) -> requests.Response:
         """DELETE request with retry logic"""
         return self.request_with_retry('DELETE', url, **kwargs)
-    
+
     def close(self):
         """Close the session"""
         if self.session:
@@ -157,7 +157,7 @@ def handle_api_errors(func: Callable) -> Callable:
 def get_my_account_number(schwab_auth: SchwabAuth) -> str:
     global _my_account_number
     if not _my_account_number:
-        resp = _http_client.get(f'{TRADER_API_ROOT}/accounts/accountNumbers', 
+        resp = _http_client.get(f'{TRADER_API_ROOT}/accounts/accountNumbers',
                                headers=schwab_auth.headers())
         if not resp.ok:
             return resp.text if resp.text else "Something went wrong"
@@ -171,7 +171,7 @@ def get_account_balance(schwab_auth: SchwabAuth):
     params = {
         'fields': 'positions',
     }
-    resp = _http_client.get(f'{TRADER_API_ROOT}/accounts', 
+    resp = _http_client.get(f'{TRADER_API_ROOT}/accounts',
                            params=params, headers=schwab_auth.headers())
     if not resp.ok:
         return resp.text if resp.text else "Something went wrong"
@@ -291,7 +291,7 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
 
     headers = schwab_auth.headers()
     headers["Content-Type"] = "application/json"  # necessary????
-    resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders', 
+    resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
                             data=data, headers=headers)
     return resp
 
@@ -299,11 +299,11 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
 def get_quotes(symbols: str, schwab_auth: SchwabAuth) -> dict | None:
     """
     Get quotes for symbols with resilient HTTP handling
-    
+
     Args:
         symbols: Comma-separated string of symbols
         schwab_auth: Authentication object
-        
+
     Returns:
         Dictionary of quotes or None if request fails
     """
@@ -313,13 +313,13 @@ def get_quotes(symbols: str, schwab_auth: SchwabAuth) -> dict | None:
     }
 
     try:
-        resp = _http_client.get(f'{MARKETDATA_API_ROOT}/quotes', 
+        resp = _http_client.get(f'{MARKETDATA_API_ROOT}/quotes',
                                params=params, headers=schwab_auth.headers())
         quotes: dict = json.loads(resp.text) if resp.ok else None
-        
+
         if not resp.ok:
             logger.warning(f"get_quotes failed with status {resp.status_code}: {resp.text}")
-        
+
         return quotes
     except Exception as e:
         logger.error(f"get_quotes exception for symbols {symbols}: {e}")
@@ -330,7 +330,7 @@ def get_account_positions(schwab_auth: SchwabAuth) -> requests.Response:
     params = {
         'fields': 'positions',
     }
-    resp: requests.Response = _http_client.get(f'{TRADER_API_ROOT}/accounts', 
+    resp: requests.Response = _http_client.get(f'{TRADER_API_ROOT}/accounts',
                                               params=params, headers=schwab_auth.headers())
     return resp
 
@@ -346,7 +346,7 @@ def get_transactions(schwab_auth: SchwabAuth, symbol: str, start_date: datetime,
         'types': 'TRADE'
     }
 
-    resp = _http_client.get(f"{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/transactions", 
+    resp = _http_client.get(f"{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/transactions",
                            params=params, headers=schwab_auth.headers())
     transactions: list = json.loads(resp.text) if resp.ok else None
     return transactions
@@ -364,7 +364,7 @@ def get_orders(schwab_auth: SchwabAuth, start_date: datetime = None, end_date: d
         # e.g. '2024-10-03T00:23:59.000Z'
     }
 
-    resp = _http_client.get(f"{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders", 
+    resp = _http_client.get(f"{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders",
                            params=params, headers=schwab_auth.headers())
     orders: list = json.loads(resp.text) if resp.ok else None
     return orders
@@ -387,7 +387,7 @@ def delete_working_orders(schwab_auth: SchwabAuth, symbol: str):
 def show_working_orders(schwab_auth: SchwabAuth):
     """ Show working orders that were placed within the past year.  This can be slow. """
     end_date: datetime = datetime.now(get_localzone())
-    start_date = end_date - timedelta(days=365)
+    start_date = end_date - timedelta(days=1)
     working_orders: list[WorkingOrder] = find_working_orders(get_orders(schwab_auth, start_date, end_date))
     print("Working orders:")
     for order in working_orders:
