@@ -34,7 +34,7 @@ _advanced_commands = [
     {
         "name": "orderoco",
         "prompt": "orderoco [symbol] [shares] [instruction1] [price1] [instruction2] [price2]",
-        "help": "Place an OCO (One-Cancels-Other) order with trailing stop support",
+        "help": "Place an OCO (One-Cancels-Other) order; the instructions are the same as the 'order' command, see above",
         "function": lambda parts, schwab_auth: do_order_oco(parts, schwab_auth),
     },
     {
@@ -171,7 +171,7 @@ def do_order(parts: list[str], schwab_auth: SchwabAuth):
     shares = int(parts[2])
     instruction = parts[3]
     limit_price = parts[4] if len(parts) > 4 else None
-    
+
     if instruction not in ('b', 's', 'bs', 'ss', 'bts', 'sts'):
         print(f"Error: Invalid order --- instruction must be one of 'b', 's', 'bs', 'ss', 'bts', 'sts': {instruction}")
         return
@@ -189,7 +189,7 @@ def do_order_oco(parts: list[str], schwab_auth: SchwabAuth):
         print("Instructions: b, s, bs, ss, bts, sts")
         print("For trailing stops (bts/sts), price is an offset value, not absolute price")
         return
-    
+
     try:
         symbol = parts[1]
         shares = int(parts[2])
@@ -197,7 +197,7 @@ def do_order_oco(parts: list[str], schwab_auth: SchwabAuth):
         order1_price = float(parts[4])
         order2_instruction = parts[5]
         order2_price = float(parts[6])
-        
+
         # Validate instructions (including trailing stops)
         valid_instructions = ('b', 's', 'bs', 'ss', 'bts', 'sts')
         if order1_instruction not in valid_instructions:
@@ -206,27 +206,27 @@ def do_order_oco(parts: list[str], schwab_auth: SchwabAuth):
         if order2_instruction not in valid_instructions:
             print(f"Error: Invalid second order instruction '{order2_instruction}'. Must be one of: {', '.join(valid_instructions)}")
             return
-        
+
         # Display order details
         print(f"Placing OCO order for {symbol.upper()}:")
-        
+
         # Format price display based on order type
         def format_price_display(instruction: str, price: float) -> str:
             if instruction in ['bts', 'sts']:
                 return f"offset ${price:.2f}"
             else:
                 return f"${price:.2f}"
-        
+
         print(f"  Order 1: {order1_instruction} {shares} shares @ {format_price_display(order1_instruction, order1_price)}")
         print(f"  Order 2: {order2_instruction} {shares} shares @ {format_price_display(order2_instruction, order2_price)}")
-        
+
         resp: requests.Response = place_order_oco(schwab_auth, symbol, shares,
                                                   order1_instruction, order1_price,
                                                   order2_instruction, order2_price)
-        
+
         result: str = resp.text if resp.text else "OK" if resp.ok else "Something went wrong"
         print(result)
-        
+
     except ValueError as e:
         print(f"Error: {e}")
     except Exception as e:

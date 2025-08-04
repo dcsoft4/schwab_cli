@@ -34,22 +34,22 @@ quote [symbol1,symbol2,...]
 
 #### Order
 
-order [ [b | s | bs | ss | bts | sts] [symbol] [num shares] <limit | offset (for 'bts' and 'sts') | 'ask' | 'bid'> ]
+order [symbol] [num shares] [ [b | s | bs | ss | bts | sts]  <limit | offset (for 'bts' and 'sts') | 'ask' | 'bid'> ]
 
 > To view all working orders
 > \> order
 > 
 > To buy 100 shares of Apple at the market price: <br>
-> \> order b aapl 100 <br>
+> \> order aapl 100 b <br>
 > <br>
 > To buy 100 shares of Apple at $213.50/share: <br>
-> \> order b aapl 100 213.50 <br>
+> \> order aapl 100 b 213.50 <br>
 > <br>
 > To buy 100 shares of Apple at the bidding (highest buying offer) price: <br>
-> \> order b aapl 100 bid <br>
+> \> order aapl 100 b bid <br>
 > <br>
 > To sell 100 shares of Apple at the asking (lowest selling offer) price: <br>
-> \> order s aapl 100 ask <br>
+> \> order aapl 100 s ask <br>
 
 `b` is "buy" <br>
 `s` is "sell" <br>
