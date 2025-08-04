@@ -227,7 +227,7 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
                 limit_or_offset_or_bid_or_ask: float | str | None = None) -> requests.Response:
     """
     Place a single order.
-    
+
     instruction is:
         'b' or 'buy' - buy
         's' or 'sell' - sell
@@ -303,12 +303,12 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
     return resp
 
 @handle_api_errors
-def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int, 
+def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int,
                    order1_instruction: str, order1_price: float,
                    order2_instruction: str, order2_price: float) -> requests.Response:
     """
     Place an OCO (One-Cancels-Other) order with two child orders.
-    
+
     Args:
         schwab_auth: Authentication object
         symbol: Stock symbol (same for both orders)
@@ -317,21 +317,21 @@ def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int,
         order1_price: First order price (absolute price or offset for trailing stops)
         order2_instruction: Second order instruction
         order2_price: Second order price (absolute price or offset for trailing stops)
-    
+
     Returns:
         HTTP response from the API
     """
-    
+
     symbol = symbol.upper()
-    
+
     # Delete any existing working orders for this symbol
     delete_working_orders(schwab_auth, symbol)
-    
+
     # Helper function to create a child order
     def create_child_order(instruction: str, price: float) -> dict:
         api_instruction = _process_instruction(instruction)
         order_type = _determine_order_type(instruction, price is not None)
-        
+
         child_order = {
             "orderType": order_type,
             "session": _determine_session(),
@@ -350,7 +350,7 @@ def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int,
                 }
             ]
         }
-        
+
         # Add price information based on order type
         if order_type == "LIMIT":
             child_order["price"] = price
@@ -362,9 +362,9 @@ def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int,
             child_order["stopPriceLinkType"] = "VALUE"
             child_order["stopPriceOffset"] = price  # This is an offset, not absolute price
             child_order["stopType"] = "STANDARD"
-        
+
         return child_order
-    
+
     # Create the OCO order structure
     oco_order = {
         "orderStrategyType": "OCO",
@@ -373,12 +373,12 @@ def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int,
             create_child_order(order2_instruction, order2_price)
         ]
     }
-    
+
     data = json.dumps(oco_order)
-    
+
     headers = schwab_auth.headers()
     headers["Content-Type"] = "application/json"
-    
+
     resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
                             data=data, headers=headers)
     return resp
@@ -480,7 +480,7 @@ def show_working_orders(schwab_auth: SchwabAuth):
     print("Working orders:")
     for order in working_orders:
         print(
-            f"  {order.order_id}:  {order.instruction} {order.symbol} {order.shares} @{order.price} {order.orderType}")
+            f"  {order.order_id}:  {order.symbol} {order.shares} {order.instruction} @{order.price} {order.orderType}")
 
 def cleanup_http_client():
     """Clean up the HTTP client resources. Call this when shutting down the application."""
