@@ -8,7 +8,7 @@ import requests
 from tzlocal import (get_localzone)
 
 from schwab_api import (get_account_balance, place_order, get_quotes, get_account_positions, get_transactions,
-                        show_working_orders)
+                        show_working_orders, place_oco_order)
 from schwab_auth import (SchwabAuth)
 from transactions import (find_transaction_groups, dump_transaction_groups)
 
@@ -27,8 +27,8 @@ _advanced_commands = [
     },
     {
         "name": "order",
-        "prompt": "order [ [b | s | bs | ss | bts | sts] [symbol] [num shares] <limit | offset (for 'bts' and 'sts') | 'ask' | 'bid'> ]",
-        "help": "Show working orders, or Place an order to buy/sell/buy stop/sell stop/trailing stop",
+        "prompt": "order [ [b | s | bs | ss | bts | sts] [symbol] [num shares] <limit | offset (for 'bts' and 'sts') | 'ask' | 'bid'> | oco [symbol] [shares] [instruction1] [price1] [instruction2] [price2] ]",
+        "help": "Show working orders, or Place an order to buy/sell/buy stop/sell stop/trailing stop, or place OCO order",
         "function": lambda parts, schwab_auth: do_order(parts, schwab_auth),
     },
     {
@@ -156,12 +156,55 @@ def do_order(parts: list[str], schwab_auth: SchwabAuth):
         show_working_orders(schwab_auth)
         return
 
+    # Check if this is an OCO order
+    if parts[1].lower() == 'oco':
+        # OCO syntax: order oco [symbol] [shares] [instruction1] [price1] [instruction2] [price2]
+        if len(parts) < 8:
+            print("Error: OCO order requires 6 parameters: oco [symbol] [shares] [instruction1] [price1] [instruction2] [price2]")
+            return
+        
+        try:
+            symbol = parts[2]
+            shares = int(parts[3])
+            order1_instruction = parts[4]
+            order1_price = float(parts[5])
+            order2_instruction = parts[6]
+            order2_price = float(parts[7])
+            
+            # Validate instructions
+            valid_instructions = ('b', 's', 'bs', 'ss', 'bts', 'sts')
+            if order1_instruction not in valid_instructions:
+                print(f"Error: Invalid first order instruction '{order1_instruction}'. Must be one of: {', '.join(valid_instructions)}")
+                return
+            if order2_instruction not in valid_instructions:
+                print(f"Error: Invalid second order instruction '{order2_instruction}'. Must be one of: {', '.join(valid_instructions)}")
+                return
+            
+            print(f"Placing OCO order for {symbol.upper()}:")
+            print(f"  Order 1: {order1_instruction} {shares} shares @ {order1_price}")
+            print(f"  Order 2: {order2_instruction} {shares} shares @ {order2_price}")
+            
+            resp: requests.Response = place_oco_order(schwab_auth, 
+                                                      order1_instruction, symbol, shares, order1_price,
+                                                      order2_instruction, symbol, shares, order2_price)
+            
+            result: str = resp.text if resp.text else "OK" if resp.ok else "Something went wrong"
+            print(result)
+            
+        except ValueError as e:
+            print(f"Error: {e}")
+        except Exception as e:
+            print(f"Error placing OCO order: {e}")
+        
+        return
+    
+    # Regular single order handling
     instruction = parts[1]
     if instruction not in ('b', 's', 'bs', 'ss', 'bts', 'sts'):
         print(f"Error:  Invalid order --- instruction must be one of 'b', 's', 'bs', 'ss', 'bts', 'sts':  {instruction}")
         return
 
-    if len(parts) < 3:
+    if len(parts) < 4:
         print(f"Error:  Invalid order --- order must contain symbol and number of shares")
         return
 

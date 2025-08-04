@@ -154,6 +154,96 @@ def handle_api_errors(func: Callable) -> Callable:
     return wrapper
 
 @handle_api_errors
+def place_oco_order(schwab_auth: SchwabAuth, order1_instruction: str, order1_symbol: str, order1_shares: int, order1_price: float,
+                   order2_instruction: str, order2_symbol: str, order2_shares: int, order2_price: float) -> requests.Response:
+    """
+    Place an OCO (One-Cancels-Other) order with two child orders.
+    
+    Args:
+        schwab_auth: Authentication object
+        order1_instruction: First order instruction ('b' for buy, 's' for sell, etc.)
+        order1_symbol: First order symbol
+        order1_shares: First order number of shares
+        order1_price: First order price
+        order2_instruction: Second order instruction
+        order2_symbol: Second order symbol  
+        order2_shares: Second order number of shares
+        order2_price: Second order price
+    
+    Returns:
+        HTTP response from the API
+    """
+    
+    symbol = order1_symbol.upper()
+    
+    # Delete any existing working orders for this symbol
+    delete_working_orders(schwab_auth, symbol)
+    
+    # Helper function to create a child order
+    def create_child_order(instruction: str, shares: int, price: float) -> dict:
+        # Convert instruction to standard format
+        if instruction.lower() in ['b', 'buy']:
+            order_instruction = "BUY"
+            order_type = "LIMIT"
+        elif instruction.lower() in ['s', 'sell']:
+            order_instruction = "SELL"
+            order_type = "LIMIT"
+        elif instruction.lower() in ['bs']:
+            order_instruction = "BUY"
+            order_type = "STOP"
+        elif instruction.lower() in ['ss']:
+            order_instruction = "SELL"
+            order_type = "STOP"
+        else:
+            raise ValueError(f"Invalid instruction: {instruction}")
+        
+        child_order = {
+            "orderType": order_type,
+            "session": "NORMAL",
+            "duration": "DAY",
+            "orderStrategyType": "SINGLE",
+            "orderLegCollection": [
+                {
+                    "orderLegType": "EQUITY",
+                    "instruction": order_instruction,
+                    "quantity": shares,
+                    "quantityType": "SHARES",
+                    "instrument": {
+                        "symbol": symbol,
+                        "assetType": "EQUITY"
+                    }
+                }
+            ]
+        }
+        
+        # Add price information based on order type
+        if order_type == "LIMIT":
+            child_order["price"] = price
+        elif order_type == "STOP":
+            child_order["stopPrice"] = price
+            child_order["stopType"] = "STANDARD"
+        
+        return child_order
+    
+    # Create the OCO order structure
+    oco_order = {
+        "orderStrategyType": "OCO",
+        "childOrderStrategies": [
+            create_child_order(order1_instruction, order1_shares, order1_price),
+            create_child_order(order2_instruction, order2_shares, order2_price)
+        ]
+    }
+    
+    data = json.dumps(oco_order)
+    
+    headers = schwab_auth.headers()
+    headers["Content-Type"] = "application/json"
+    
+    resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
+                            data=data, headers=headers)
+    return resp
+
+
 def get_my_account_number(schwab_auth: SchwabAuth) -> str:
     global _my_account_number
     if not _my_account_number:
