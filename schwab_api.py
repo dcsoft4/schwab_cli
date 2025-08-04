@@ -22,6 +22,49 @@ _my_account_number: str | None = None  # Access with get_my_account_number()
 # Configure logging
 logger = logging.getLogger(__name__)
 
+
+def _determine_session() -> str:
+    """
+    Determine the trading session based on current Pacific Time.
+    Documented session values: ["NORMAL", "AM", "PM", "SEAMLESS"]
+    """
+    now_pacific = datetime.now(ZoneInfo("America/Los_Angeles"))
+    time_0630 = datetime.strptime("06:30", "%H:%M").time()
+    time_1305 = datetime.strptime("13:05", "%H:%M").time()
+
+    if time_0630 <= now_pacific.time() <= time_1305:
+        return "NORMAL"
+    else:
+        return "SEAMLESS"  # requires LIMIT
+
+
+def _process_instruction(instruction: str) -> str:
+    """
+    Convert instruction to standard API format.
+    """
+    instruction = instruction.lower()
+    if instruction in ['b', 'buy', 'bs', 'bts']:
+        return "BUY"
+    elif instruction in ['s', 'sell', 'ss', 'sts']:
+        return "SELL"
+    else:
+        raise ValueError(f'Invalid instruction: {instruction}')
+
+
+def _determine_order_type(instruction: str, has_price: bool) -> str:
+    """
+    Determine the order type based on instruction and price presence.
+    """
+    if instruction in ["bts", "sts"]:
+        return "TRAILING_STOP"
+    elif instruction in ['ss', 'bs']:
+        return "STOP"
+    elif has_price:
+        return "LIMIT"
+    else:
+        return "MARKET"
+
+
 class ResilientHttpClient:
     """HTTP client with retry logic, exponential backoff, and connection pooling"""
 
@@ -154,96 +197,6 @@ def handle_api_errors(func: Callable) -> Callable:
     return wrapper
 
 @handle_api_errors
-def place_oco_order(schwab_auth: SchwabAuth, order1_instruction: str, order1_symbol: str, order1_shares: int, order1_price: float,
-                   order2_instruction: str, order2_symbol: str, order2_shares: int, order2_price: float) -> requests.Response:
-    """
-    Place an OCO (One-Cancels-Other) order with two child orders.
-    
-    Args:
-        schwab_auth: Authentication object
-        order1_instruction: First order instruction ('b' for buy, 's' for sell, etc.)
-        order1_symbol: First order symbol
-        order1_shares: First order number of shares
-        order1_price: First order price
-        order2_instruction: Second order instruction
-        order2_symbol: Second order symbol  
-        order2_shares: Second order number of shares
-        order2_price: Second order price
-    
-    Returns:
-        HTTP response from the API
-    """
-    
-    symbol = order1_symbol.upper()
-    
-    # Delete any existing working orders for this symbol
-    delete_working_orders(schwab_auth, symbol)
-    
-    # Helper function to create a child order
-    def create_child_order(instruction: str, shares: int, price: float) -> dict:
-        # Convert instruction to standard format
-        if instruction.lower() in ['b', 'buy']:
-            order_instruction = "BUY"
-            order_type = "LIMIT"
-        elif instruction.lower() in ['s', 'sell']:
-            order_instruction = "SELL"
-            order_type = "LIMIT"
-        elif instruction.lower() in ['bs']:
-            order_instruction = "BUY"
-            order_type = "STOP"
-        elif instruction.lower() in ['ss']:
-            order_instruction = "SELL"
-            order_type = "STOP"
-        else:
-            raise ValueError(f"Invalid instruction: {instruction}")
-        
-        child_order = {
-            "orderType": order_type,
-            "session": "NORMAL",
-            "duration": "DAY",
-            "orderStrategyType": "SINGLE",
-            "orderLegCollection": [
-                {
-                    "orderLegType": "EQUITY",
-                    "instruction": order_instruction,
-                    "quantity": shares,
-                    "quantityType": "SHARES",
-                    "instrument": {
-                        "symbol": symbol,
-                        "assetType": "EQUITY"
-                    }
-                }
-            ]
-        }
-        
-        # Add price information based on order type
-        if order_type == "LIMIT":
-            child_order["price"] = price
-        elif order_type == "STOP":
-            child_order["stopPrice"] = price
-            child_order["stopType"] = "STANDARD"
-        
-        return child_order
-    
-    # Create the OCO order structure
-    oco_order = {
-        "orderStrategyType": "OCO",
-        "childOrderStrategies": [
-            create_child_order(order1_instruction, order1_shares, order1_price),
-            create_child_order(order2_instruction, order2_shares, order2_price)
-        ]
-    }
-    
-    data = json.dumps(oco_order)
-    
-    headers = schwab_auth.headers()
-    headers["Content-Type"] = "application/json"
-    
-    resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
-                            data=data, headers=headers)
-    return resp
-
-
 def get_my_account_number(schwab_auth: SchwabAuth) -> str:
     global _my_account_number
     if not _my_account_number:
@@ -273,6 +226,8 @@ def get_account_balance(schwab_auth: SchwabAuth):
 def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshares: int,
                 limit_or_offset_or_bid_or_ask: float | str | None = None) -> requests.Response:
     """
+    Place a single order.
+    
     instruction is:
         'b' or 'buy' - buy
         's' or 'sell' - sell
@@ -301,50 +256,12 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
     else:
         limit_or_offset = None
 
-    order_type = "TRAILING_STOP" if instruction == "bts" or instruction == 'sts' else \
-        "STOP" if instruction == 'ss' or instruction == 'bs' else \
-            "LIMIT" if limit_or_offset else "MARKET"
-    is_trailing_stop = order_type == "TRAILING_STOP"
-    is_stop = order_type == "STOP"
-
-    # Just use B or S and the server will automatically know if it is short-related
-    instruction = instruction.lower()
-    if instruction == 'b' or instruction == 'buy' or instruction == 'bs' or instruction == 'bts':
-        instruction = "BUY"
-    elif instruction == 's' or instruction == 'sell' or instruction == 'ss' or instruction == 'sts':
-        instruction = "SELL"
-    else:
-        assert False, f'Illegal instruction: {instruction}'
-
+    # Use helper functions for consistency
+    api_instruction = _process_instruction(instruction)
+    order_type = _determine_order_type(instruction, limit_or_offset is not None)
 
     duration: str = "DAY"
-
-    # Documented session values from https://developer.schwab.com/products/trader-api... are:  ["NORMAL", "AM", "PM", "SEAMLESS"]
-
-    # Determine the trading session based on current Pacific Time
-    now_pacific = datetime.now(ZoneInfo("America/Los_Angeles"))
-    # time_0400 = datetime.strptime("04:00", "%H:%M").time()
-    # time_0625 = datetime.strptime("06:25", "%H:%M").time()
-    time_0630 = datetime.strptime("06:30", "%H:%M").time()
-    time_1305 = datetime.strptime("13:05", "%H:%M").time()
-    # time_1330 = datetime.strptime("13:30", "%H:%M").time()
-    # time_1700 = datetime.strptime("17:00", "%H:%M").time()
-
-    if time_0630 <= now_pacific.time() <= time_1305:
-        session: str = "NORMAL"
-    else:
-        session: str = "SEAMLESS"  # requires LIMIT
-
-    # elif now_pacific.time() >= time_0400 and now_pacific.time() <= time_0625:
-    #     session: str = "DAY"  // "AM" had error "REJECTED:  An am./p.m. session order can only be submitted as a day order"
-    #     duration: str = "GOOD_TILL_CANCEL"
-    # elif now_pacific.time() >= time_0625 and now_pacific.time() <= time_0630:
-    #     session: str = "NORMAL"
-    #     print("Warning:  Order is queued and executed after market open")
-    # elif now_pacific.time() >= time_1305 and now_pacific.time() <= time_1700:
-    #     session: str = "DAY"  // "AM" had error "REJECTED:  An am./p.m. session order can only be submitted as a day order"
-    # else:
-    #     session: str = "EXTO"
+    session = _determine_session()
 
     data = {
         "orderType": order_type,
@@ -354,7 +271,7 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
         "orderLegCollection": [
             {
                 "orderLegType": 'EQUITY',
-                "instruction": instruction,
+                "instruction": api_instruction,
                 "quantity": numshares,
                 "quantityType": 'SHARES',
                 "instrument": {
@@ -365,22 +282,103 @@ def place_order(schwab_auth: SchwabAuth, instruction: str, symbol: str, numshare
         ]
     }
 
-    if is_trailing_stop:
+    # Add price information based on order type
+    if order_type == "LIMIT":
+        data["price"] = limit_or_offset
+    elif order_type == "STOP":
+        data["complexOrderStrategyType"] = "NONE"
+        data["stopPrice"] = limit_or_offset
+    elif order_type == "TRAILING_STOP":
         data["stopPriceLinkBasis"] = 'LAST'
         data["stopPriceLinkType"] = 'VALUE'
         data["stopPriceOffset"] = limit_or_offset
         data["stopType"] = 'STANDARD'
-    elif is_stop:
-        data["complexOrderStrategyType"] = "NONE"
-        data["stopPrice"] = limit_or_offset
-    elif limit_or_offset:
-        data["complexOrderStrategyType"] = "NONE"
-        data["price"] = limit_or_offset
 
-    data = json.dumps(data)  # Must be a string, since the Content-Type is "application/json"
+    data = json.dumps(data)
 
     headers = schwab_auth.headers()
-    headers["Content-Type"] = "application/json"  # necessary????
+    headers["Content-Type"] = "application/json"
+    resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
+                            data=data, headers=headers)
+    return resp
+
+@handle_api_errors
+def place_order_oco(schwab_auth: SchwabAuth, symbol: str, shares: int, 
+                   order1_instruction: str, order1_price: float,
+                   order2_instruction: str, order2_price: float) -> requests.Response:
+    """
+    Place an OCO (One-Cancels-Other) order with two child orders.
+    
+    Args:
+        schwab_auth: Authentication object
+        symbol: Stock symbol (same for both orders)
+        shares: Number of shares (same for both orders)
+        order1_instruction: First order instruction ('b', 's', 'bs', 'ss', 'bts', 'sts')
+        order1_price: First order price (absolute price or offset for trailing stops)
+        order2_instruction: Second order instruction
+        order2_price: Second order price (absolute price or offset for trailing stops)
+    
+    Returns:
+        HTTP response from the API
+    """
+    
+    symbol = symbol.upper()
+    
+    # Delete any existing working orders for this symbol
+    delete_working_orders(schwab_auth, symbol)
+    
+    # Helper function to create a child order
+    def create_child_order(instruction: str, price: float) -> dict:
+        api_instruction = _process_instruction(instruction)
+        order_type = _determine_order_type(instruction, price is not None)
+        
+        child_order = {
+            "orderType": order_type,
+            "session": _determine_session(),
+            "duration": "DAY",
+            "orderStrategyType": "SINGLE",
+            "orderLegCollection": [
+                {
+                    "orderLegType": "EQUITY",
+                    "instruction": api_instruction,
+                    "quantity": shares,
+                    "quantityType": "SHARES",
+                    "instrument": {
+                        "symbol": symbol,
+                        "assetType": "EQUITY"
+                    }
+                }
+            ]
+        }
+        
+        # Add price information based on order type
+        if order_type == "LIMIT":
+            child_order["price"] = price
+        elif order_type == "STOP":
+            child_order["stopPrice"] = price
+            child_order["stopType"] = "STANDARD"
+        elif order_type == "TRAILING_STOP":
+            child_order["stopPriceLinkBasis"] = "LAST"
+            child_order["stopPriceLinkType"] = "VALUE"
+            child_order["stopPriceOffset"] = price  # This is an offset, not absolute price
+            child_order["stopType"] = "STANDARD"
+        
+        return child_order
+    
+    # Create the OCO order structure
+    oco_order = {
+        "orderStrategyType": "OCO",
+        "childOrderStrategies": [
+            create_child_order(order1_instruction, order1_price),
+            create_child_order(order2_instruction, order2_price)
+        ]
+    }
+    
+    data = json.dumps(oco_order)
+    
+    headers = schwab_auth.headers()
+    headers["Content-Type"] = "application/json"
+    
     resp = _http_client.post(f'{TRADER_API_ROOT}/accounts/{get_my_account_number(schwab_auth)}/orders',
                             data=data, headers=headers)
     return resp
