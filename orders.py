@@ -84,13 +84,13 @@ def find_working_orders(orders: list, target_symbol: str|None = None) -> list[Wo
     def process_order(order) -> None:
         """ Process a single order and add to working_orders if applicable """
         status: str = order["status"]
-        if status == "WORKING" or status == "PENDING_ACTIVATION":  # TODO:  Handle all possible order states!!!!
+        if status != "FILLED": # status == "WORKING" or status == "PENDING_ACTIVATION"
             symbol: str = get_order_symbol(order)
             if not target_symbol or target_symbol == symbol:
                 orderType: str = order.get("orderType")
                 if orderType:
                     order_id: str = order["orderId"]
-                    price: float = order["stopPrice"] if orderType == 'STOP' else order.get("price", 0.0)
+                    price: float = order["stopPrice"] if orderType == 'STOP' else order["activationPrice"] if orderType == "TRAILING_STOP" else order.get("price", 0.0)
                     legs = order["orderLegCollection"]
                     for leg in legs:
                         instruction: str = leg["instruction"]  # e.g. "SELL"
