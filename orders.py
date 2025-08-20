@@ -87,6 +87,10 @@ def find_working_orders(orders: list, target_symbol: str|None = None) -> list[Wo
         if status != "FILLED": # status == "WORKING" or status == "PENDING_ACTIVATION"
             symbol: str = get_order_symbol(order)
             if not target_symbol or target_symbol == symbol:
+                child_orders = order.get("childOrderStrategies")
+                if child_orders:
+                    for child_order in child_orders:
+                        process_order(child_order)
                 orderType: str = order.get("orderType")
                 if orderType:
                     order_id: str = order["orderId"]
@@ -96,10 +100,6 @@ def find_working_orders(orders: list, target_symbol: str|None = None) -> list[Wo
                         instruction: str = leg["instruction"]  # e.g. "SELL"
                         shares: float = leg["quantity"]
                         working_orders.append(WorkingOrder(symbol, instruction, shares, price, orderType, order_id))
-                    child_orders = order.get("childOrderStrategies")
-                    if child_orders:
-                        for child_order in child_orders:
-                            process_order(child_order)
         elif status == "FILLED":
             pass
             '''
