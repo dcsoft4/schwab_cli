@@ -97,8 +97,8 @@ _advanced_commands = [
     },
     {
         "name": "refport",
-        "prompt": "refport <repeat delay> <-- EXPERIMENTAL",
-        "help": "Show current value of a (previously hard-coded) reference portfolio, optionally repeating",
+        "prompt": "refport [portfolio filename] <repeat delay> <-- EXPERIMENTAL",
+        "help": "Show current value of a reference portfolio JSON file, optionally repeating",
         "function": lambda parts, schwab_auth: _do_reference_port(parts, schwab_auth),
     },
     {
@@ -106,6 +106,12 @@ _advanced_commands = [
         "prompt": "buyport [portfolio filename]",
         "help": "Buy the positions contained in the specified portfolio",
         "function": lambda parts, schwab_auth: _do_buyport(parts, schwab_auth),
+    },
+    {
+        "name": "posport",
+        "prompt": "posport [portfolio filename]",
+        "help": "Create a portfolio JSON file from the current pos",
+        "function": lambda parts, schwab_auth: _do_posport(parts, schwab_auth),
     },
     {
         "name": "q",
@@ -610,52 +616,70 @@ def enter_position(schwab_auth, symbol: str, numshares: int, low_target: float, 
             print_count += 1
             time.sleep(1)
 
-def show_pos(symbols_str: str, schwab_auth: SchwabAuth):
+def _get_positions(symbols_str: str, schwab_auth: SchwabAuth) -> dict[str, dict]|None:
     resp: requests.Response = get_account_positions(schwab_auth)
     if not resp.ok:
         print(f"Error getting positions")
-        return
+        return None
+
     account_positions = json.loads(resp.text)
-    positions: list = account_positions[0]["securitiesAccount"].get("positions")
-    if not positions:
-        print(f"No open positions")
-        return
+    account_position_list: list = account_positions[0]["securitiesAccount"].get("positions")
+    if not account_position_list:
+        return {}
 
     if not symbols_str:  # fill with all account positions
-        symbols_str = ','.join([p["instrument"]["symbol"] for p in positions])
+        symbols_str = ','.join([p["instrument"]["symbol"] for p in account_position_list])
 
     quotes: dict = {}
+    symbols: list[str] = []
     if symbols_str:
-        quotes = get_quotes(symbols_str, schwab_auth)
+        symbols = [symbol.strip().upper() for symbol in symbols_str.split(',') if symbol.strip()]
+        quotes = get_quotes(','.join(symbols), schwab_auth)
         if not quotes:
-            return
+            print("Error getting quotes")
+            return None
 
-    total_gain_loss: float = 0.0
-    symbols: list[str] = symbols_str.split(',') if symbols_str else []
-    num_printed: int = 0
-
-    for p in positions:
-        symbol = p["instrument"]["symbol"]
+    positions: dict[str, dict] = {}
+    for p in account_position_list:
+        symbol = p["instrument"]["symbol"].upper()
         quantity: int = int(p["longQuantity"]) - int(p["shortQuantity"])
         average_price: float = float(p["averageLongPrice"]) if "averageLongPrice" in p else float(
             p["averageShortPrice"])
-        if symbols:  # specific stocks specified
-            if symbol in symbols and quantity != 0:
-                # Try to show quote for specified stock
-                quote = quotes.get(symbol)
-                if quote:
-                    last_price: float = quote["quote"]["lastPrice"]
-                    gain_loss = float(quantity * (last_price - average_price))
-                    total_gain_loss += gain_loss
-                    print(f"{symbol}: {quantity} @ {average_price} ({last_price}); gain/loss: {gain_loss:.2f}")
-                    num_printed += 1
-                else:
-                    print(f"{symbol}:  Unable to retrieve quote (is symbol misspelled?)")
-                    num_printed += 1
-        else:  # no specific stocks specified ==> show all stocks which have positions
-            # Show position only
-            print(f"{symbol}: {quantity} @ {average_price}")
-            num_printed += 1
+        if symbols and (symbol not in symbols or quantity == 0):
+            continue
+
+        position = {
+            "quantity": quantity,
+            "average_price": average_price,
+            "last_price": None,
+            "gain_loss": None,
+        }
+        quote = quotes.get(symbol) if quotes else None
+        if quote:
+            last_price: float = quote["quote"]["lastPrice"]
+            position["last_price"] = last_price
+            position["gain_loss"] = float(quantity * (last_price - average_price))
+        positions[symbol] = position
+
+    return positions
+
+
+def _print_positions(positions: dict[str, dict]):
+    total_gain_loss: float = 0.0
+    num_printed: int = 0
+
+    for symbol, position in positions.items():
+        quantity = position["quantity"]
+        average_price = position["average_price"]
+        last_price = position["last_price"]
+        gain_loss = position["gain_loss"]
+        if last_price is None:
+            print(f"{symbol}:  Unable to retrieve quote (is symbol misspelled?)")
+        else:
+            total_gain_loss += gain_loss
+            print(f"{symbol}: {quantity} @ {average_price} ({last_price}); gain/loss: {gain_loss:.2f}")
+        num_printed += 1
+
     if num_printed > 1 and abs(total_gain_loss) > 0.0:
         print("----")
         print(f"Total gain/loss: {total_gain_loss:,.2f}")
@@ -663,6 +687,13 @@ def show_pos(symbols_str: str, schwab_auth: SchwabAuth):
     elif num_printed == 0:
         print(f"No open positions")
         print()
+
+
+def show_pos(symbols_str: str, schwab_auth: SchwabAuth):
+    positions = _get_positions(symbols_str, schwab_auth)
+    if positions is None:
+        return
+    _print_positions(positions)
 
 
 #####
@@ -699,25 +730,30 @@ def _do_code(parts: list[str], schwab_auth: SchwabAuth):
         print(f"An unexpected error occurred: {e}")
 
 def _do_reference_port(parts: list[str], schwab_auth: SchwabAuth):
-    portfolio = {
-        "IBIT": (10, 49.57),
-        "RDDT": (1, 132.94),
-        "UPRO": (10, 77.59),
-        "NVDA": (-5, 109.00),
-    }
+    if len(parts) < 2:
+        print("Error: portfolio filename is missing")
+        return
+    if len(parts) > 3:
+        print("Error: Invalid command --- refport expects a portfolio filename and optional repeat delay")
+        return
 
+    filename: str = parts[1]
+    seconds: int = int(parts[2]) if len(parts) > 2 else 0
 
-    '''
-    portfolio_full = {
-        IBIT: 10 @ 51.0 (49.65); gain/loss: -13.50
-        RDDT: 1 @ 147.7039 (132.955); gain/loss: -14.75
-        UPRO: 10 @ 80.6896 (77.91); gain/loss: -27.80
-        AWSAX: 0 @ 0.0 (15.65); gain/loss: 0.00
-    }
-    '''
+    try:
+        with open(filename, 'rt') as f:
+            portfolio: dict = json.load(f)
+    except FileNotFoundError:
+        print(f"Error: The file '{filename}' was not found.")
+        return
+    except json.JSONDecodeError as e:
+        print(f"Error: The file '{filename}' is not valid JSON: {e}")
+        return
+    except IOError:
+        print(f"Error: There was an issue reading the file '{filename}'.")
+        return
 
     symbols = ",".join(portfolio.keys())
-    seconds: int = int(parts[1]) if len(parts) > 1 else 0
     while True:
         try:
             quotes = get_quotes(symbols, schwab_auth)
@@ -752,12 +788,48 @@ def _do_buyport(parts: list[str], schwab_auth: SchwabAuth):
     if len(parts) < 2:
         print("Error: portfolio filename is missing")
         return
+    if len(parts) > 2:
+        print("Error: Invalid command --- buyport expects one portfolio filename")
+        return
     filename: str = parts[1]
     try:
         with open(filename, 'rt') as f:
             portfolio: dict = json.load(f)
             for symbol, value in portfolio.items():
                 quantity = value[0]
-                do_order(["order", "b" if quantity > 0 else "s", symbol, str(quantity)])
+                do_order(["order", symbol, str(quantity), "b" if quantity > 0 else "s"], schwab_auth)
     except FileNotFoundError:
         print(f"Error: The file '{filename}' was not found.")
+
+
+def _do_posport(parts: list[str], schwab_auth: SchwabAuth):
+    if len(parts) < 2:
+        print("Error: portfolio filename is missing")
+        return
+    if len(parts) > 2:
+        print("Error: Invalid command --- posport expects one portfolio filename")
+        return
+
+    filename: str = parts[1]
+    positions = _get_positions("", schwab_auth)
+    if positions is None:
+        return
+    _print_positions(positions)
+
+    portfolio: dict[str, tuple[int, float]] = {
+        symbol: (position["quantity"], position["last_price"])
+        for symbol, position in positions.items()
+        if position["last_price"] is not None
+    }
+
+    if not portfolio:
+        print("Error: no portfolio positions found")
+        return
+
+    try:
+        with open(filename, 'wt') as f:
+            json.dump(portfolio, f, indent=4)
+            f.write("\n")
+        print(f"Wrote portfolio JSON to {filename}")
+    except IOError:
+        print(f"Error: There was an issue writing the file '{filename}'.")
