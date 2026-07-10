@@ -57,7 +57,7 @@ _advanced_commands = [
     },
     {
         "name": "buylow",
-        "prompt": "[buylow | sellhigh] [symbol] [num shares] [change<%>] <extreme> <limit>",
+        "prompt": "[buylow | sellhigh] [symbol | portfolio name] [num shares] [change<%>] <extreme> <limit>",
         "help": "Emulate a trailing stop but use for entering a position",
         "function": lambda parts, schwab_auth: _do_buylow(parts, schwab_auth),
     },
@@ -129,14 +129,14 @@ def show_help():
             print(f"{command['prompt']}: {command['help']}")
 
 def exec_command(cmd_name: str, parts: list[str], schwab_auth: SchwabAuth):
-    cmd: dict = next((command for command in _advanced_commands if command["name"] == cmd_name), None)
+    cmd: dict | None = next((command for command in _advanced_commands if command["name"] == cmd_name), None)
     if not cmd:
         print(f"Error:  Invalid command: {cmd_name}")
         return
     cmd["function"](parts, schwab_auth)
 
 def get_command_prompt(cmd_name: str = None) -> str|None:
-    cmd: dict = next((command for command in _advanced_commands if command["name"] == cmd_name), None)
+    cmd: dict | None = next((command for command in _advanced_commands if command["name"] == cmd_name), None)
     return cmd["prompt"] if cmd else None
 
 
@@ -318,23 +318,35 @@ def _do_trend(parts: list[str], schwab_auth: SchwabAuth):
 
 def _do_buylow(parts: list[str], schwab_auth: SchwabAuth):
     symbol = parts[1]
-    numshares = int(parts[2])
-    change_or_percent_change: str = parts[3]  # good default is "0.025%"
-    extreme = float(parts[4]) if len(parts) > 4 else NO_EXTREME
-    limit = float(parts[5]) if len(parts) > 5 else NO_LIMIT
     try:
-        _buylow_sellhigh(schwab_auth, True, symbol, numshares, change_or_percent_change, extreme, limit)
+        if _is_portfolio_filename(symbol):
+            change_or_percent_change: str = parts[2]  # good default is "0.025%"
+            extreme = float(parts[3]) if len(parts) > 3 else NO_EXTREME
+            limit = float(parts[4]) if len(parts) > 4 else NO_LIMIT
+            _buylow_sellhigh_portfolio(schwab_auth, True, symbol, change_or_percent_change, extreme, limit)
+        else:
+            numshares = int(parts[2])
+            change_or_percent_change: str = parts[3]  # good default is "0.025%"
+            extreme = float(parts[4]) if len(parts) > 4 else NO_EXTREME
+            limit = float(parts[5]) if len(parts) > 5 else NO_LIMIT
+            _buylow_sellhigh(schwab_auth, True, symbol, numshares, change_or_percent_change, extreme, limit)
     except Exception as e:
         print(e)
 
 def _do_sellhigh(parts: list[str], schwab_auth: SchwabAuth):
     symbol = parts[1]
-    numshares = int(parts[2])
-    change_or_percent_change: str = parts[3]  # good default is "0.025%"
-    extreme = float(parts[4]) if len(parts) > 4 else NO_EXTREME
-    limit = float(parts[5]) if len(parts) > 5 else NO_LIMIT
     try:
-        _buylow_sellhigh(schwab_auth, False, symbol, numshares, change_or_percent_change, extreme, limit)
+        if _is_portfolio_filename(symbol):
+            change_or_percent_change: str = parts[2]  # good default is "0.025%"
+            extreme = float(parts[3]) if len(parts) > 3 else NO_EXTREME
+            limit = float(parts[4]) if len(parts) > 4 else NO_LIMIT
+            _buylow_sellhigh_portfolio(schwab_auth, False, symbol, change_or_percent_change, extreme, limit)
+        else:
+            numshares = int(parts[2])
+            change_or_percent_change: str = parts[3]  # good default is "0.025%"
+            extreme = float(parts[4]) if len(parts) > 4 else NO_EXTREME
+            limit = float(parts[5]) if len(parts) > 5 else NO_LIMIT
+            _buylow_sellhigh(schwab_auth, False, symbol, numshares, change_or_percent_change, extreme, limit)
     except Exception as e:
         print(e)
 
@@ -380,6 +392,161 @@ def _do_trans(parts: list[str], schwab_auth: SchwabAuth):
     print(f"Total profit: {locale.currency(total_profit, grouping=True)}")
 
 #####
+
+def _is_portfolio_filename(value: str) -> bool:
+    value_lower = value.lower()
+    return value_lower.startswith("portfolio") or value_lower.endswith(".json") or "\\" in value or "/" in value
+
+
+def _load_portfolio(filename: str) -> dict|None:
+    try:
+        with open(filename, 'rt') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        print(f"Error: The file '{filename}' was not found.")
+        return None
+    except json.JSONDecodeError as e:
+        print(f"Error: The file '{filename}' is not valid JSON: {e}")
+        return None
+    except IOError:
+        print(f"Error: There was an issue reading the file '{filename}'.")
+        return None
+
+
+def _get_portfolio_value(portfolio: dict, schwab_auth: SchwabAuth) -> dict|None:
+    symbols = ",".join(portfolio.keys())
+    quotes = get_quotes(symbols, schwab_auth)
+    if not quotes:
+        print("Error getting quotes")
+        return None
+
+    symbol_values = {}
+    total_net = 0.0
+    total_reference_net = 0.0
+    for symbol, value in portfolio.items():
+        price = quotes[symbol]["quote"]["lastPrice"]
+        quantity = value[0]
+        reference_price = value[1]
+        net = quantity * price
+        reference_net = quantity * reference_price
+        total_net += net
+        total_reference_net += reference_net
+        symbol_values[symbol] = {
+            "quantity": quantity,
+            "price": price,
+            "reference_price": reference_price,
+            "net": net,
+            "reference_net": reference_net,
+            "profit": net - reference_net,
+        }
+
+    return {
+        "symbols": symbol_values,
+        "net": total_net,
+        "reference_net": total_reference_net,
+        "profit": total_net - total_reference_net,
+    }
+
+
+def _print_portfolio_value(portfolio_value: dict) -> None:
+    for symbol, value in portfolio_value["symbols"].items():
+        quantity = value["quantity"]
+        price = value["price"]
+        reference_price = value["reference_price"]
+        profit = value["profit"]
+        print(f"{symbol}: {quantity} @ {reference_price:,.2f} (Current: {price:,.2f}) = {profit:,.2f}")
+    print("----")
+    print(
+        f"Net value of equities: {portfolio_value['reference_net']:,.2f} "
+        f"(Current: {portfolio_value['net']:,.2f}) = {portfolio_value['profit']:,.2f}"
+    )
+    print()
+
+
+def _place_portfolio_orders(schwab_auth: SchwabAuth, portfolio: dict, instruction: str) -> None:
+    for symbol, value in portfolio.items():
+        quantity = abs(int(value[0]))
+        if not quantity:
+            continue
+        line = f'{instruction} {symbol} {quantity}'
+        print(line)
+        resp: requests.Response = place_order(schwab_auth, instruction, symbol, quantity, None)
+        print(resp.text if resp.text else "OK" if resp.ok else "Error placing order")
+
+
+def _buylow_sellhigh_portfolio(schwab_auth, islow: bool, filename: str, change_or_percent_change: str,
+                               known_extreme: float, limit: float) -> None:
+    portfolio = _load_portfolio(filename)
+    if portfolio is None:
+        return
+    if not portfolio:
+        print("Error: no portfolio positions found")
+        return
+
+    extreme = known_extreme if known_extreme != NO_EXTREME else None
+    time_extreme = datetime.now() if extreme is not None else None
+    target_change: float|None = None if change_or_percent_change.endswith('%') else float(change_or_percent_change)
+    print_count = 1
+    action = "Buying low" if islow else "Selling high"
+    instruction = 'b' if islow else 's'
+    print(f'{action} portfolio {filename} ({len(portfolio)} symbols, limit={limit})')
+
+    while True:
+        try:
+            portfolio_value = _get_portfolio_value(portfolio, schwab_auth)
+            if not portfolio_value:
+                time.sleep(2)
+                continue
+
+            profit = portfolio_value["profit"]
+            if target_change is None:
+                target_change_percent: float = float(change_or_percent_change[:-1])
+                target_change = abs(portfolio_value["net"]) * target_change_percent
+
+            now = datetime.now()
+            if islow:
+                if extreme is None or profit < extreme:
+                    extreme = profit
+                    time_extreme = now
+            else:
+                if extreme is None or profit > extreme:
+                    extreme = profit
+                    time_extreme = now
+
+            if limit != NO_LIMIT:
+                is_limit_hit = profit >= limit if islow else profit <= limit
+                if is_limit_hit:
+                    print(f"Portfolio limit hit: {profit:,.2f}")
+                    _place_portfolio_orders(schwab_auth, portfolio, instruction)
+                    return
+
+            target = extreme + target_change if islow else extreme - target_change
+            if islow:
+                print(
+                    f'{print_count}: {now.hour:02}:{now.minute:02}:{now.second:02}: Portfolio profit: {profit:,.2f}; '
+                    f'Extreme profit: {extreme:,.2f}; '
+                    f'Target: {target:,.2f} ({target_change:,.2f})')
+                is_target_hit = profit >= target
+            else:
+                print(
+                    f'{print_count}: {now.hour:02}:{now.minute:02}:{now.second:02}: Portfolio profit: {profit:,.2f}; '
+                    f'Extreme profit: {extreme:,.2f}; '
+                    f'Target: {target:,.2f} ({target_change:,.2f})')
+                is_target_hit = profit <= target
+
+            if is_target_hit:
+                print('Portfolio target hit')
+                _place_portfolio_orders(schwab_auth, portfolio, instruction)
+                return
+
+            if time_extreme and (now - time_extreme) > timedelta(seconds=EXTREME_EXPIRATION_SECONDS):
+                time_extreme = extreme = None
+
+            print_count += 1
+            time.sleep(1)
+        except KeyboardInterrupt:
+            break
+
 
 def _buylow_sellhigh(schwab_auth, islow: bool, symbol: str, numshares: int, change_or_percent_change: str,
                     known_extreme: float, limit: float) -> None:
@@ -740,43 +907,19 @@ def _do_reference_port(parts: list[str], schwab_auth: SchwabAuth):
     filename: str = parts[1]
     seconds: int = int(parts[2]) if len(parts) > 2 else 0
 
-    try:
-        with open(filename, 'rt') as f:
-            portfolio: dict = json.load(f)
-    except FileNotFoundError:
-        print(f"Error: The file '{filename}' was not found.")
-        return
-    except json.JSONDecodeError as e:
-        print(f"Error: The file '{filename}' is not valid JSON: {e}")
-        return
-    except IOError:
-        print(f"Error: There was an issue reading the file '{filename}'.")
+    portfolio = _load_portfolio(filename)
+    if portfolio is None:
         return
 
-    symbols = ",".join(portfolio.keys())
     while True:
         try:
-            quotes = get_quotes(symbols, schwab_auth)
-            if not quotes:
-                print("Error getting quotes")
+            portfolio_value = _get_portfolio_value(portfolio, schwab_auth)
+            if not portfolio_value:
                 return
-            total_net = 0.0
-            total_flattened_net = 0.0
             if seconds:
                 now = datetime.now()
                 print(f"{now.hour:02}:{now.minute:02}:{now.second:02}")
-            for symbol, value in portfolio.items():
-                price = quotes[symbol]["quote"]["lastPrice"]
-                quantity = value[0]
-                flattened_price = value[1]
-                net = quantity * price
-                flattened_net = quantity * flattened_price
-                total_net += net
-                total_flattened_net += flattened_net
-                print(f"{symbol}: {quantity} @ {flattened_price:,.2f} (Current: {price:,.2f}) = {(flattened_net - net):,.2f}")
-            print("----")
-            print(f"Net value of equities: {total_flattened_net:,.2f} (Current: {total_net:,.2f}) = {(total_flattened_net - total_net):,.2f}")
-            print()
+            _print_portfolio_value(portfolio_value)
             if not seconds:
                 break
             time.sleep(seconds)
